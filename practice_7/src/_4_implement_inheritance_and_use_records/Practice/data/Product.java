@@ -72,7 +72,7 @@ public sealed abstract class Product implements Rateable<Product> permits Food, 
         // Not-null check isn't necessary since instanceof null return false anyways
         if (!(o instanceof Product)) return false;
         Product product = (Product) o;
-        return (id == product.id) && (name.equals(product.name));
+        return (id == product.id);
     }
 
     @Override

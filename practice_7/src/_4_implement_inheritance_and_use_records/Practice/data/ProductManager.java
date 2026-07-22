@@ -45,6 +45,17 @@ public class ProductManager {
         return product;
     }
 
+    public Product findProduct(int productId){
+        Product result = null;
+        for(Product product : products.keySet()){
+            if (product.getId() == productId){
+                result = product;
+                break;
+            }
+        }
+        return result;
+    }
+
     public Product reviewProduct(Product product, Rating rating, String comments) {
 
         List<Review> reviews = products.get(product);
@@ -52,6 +63,7 @@ public class ProductManager {
         products.remove(product);
         Review review = new Review(rating, comments);
         reviews.add(review);
+        Collections.sort(reviews);
 
         int sum = 0, i = 0;
         boolean reviewed = false;
@@ -63,6 +75,12 @@ public class ProductManager {
         product = product.applyRating(Rateable.convertToRating(Math.round((float) sum / reviews.size())));
         products.put(product, reviews);
         return product;
+    }
+
+    public Product reviewProduct(int id, Rating rating, String comments) {
+        Product product = findProduct(id);
+        if (product == null) return null;
+        return reviewProduct(product, rating, comments);
     }
 
     public void printProductReport(Product product) {
@@ -91,4 +109,10 @@ public class ProductManager {
         }
         System.out.println(txt);
     }
+
+    public void printProductReport(int id) {
+        printProductReport(findProduct(id));
+    }
+
+
 }
