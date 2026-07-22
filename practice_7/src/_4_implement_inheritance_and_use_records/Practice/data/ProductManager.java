@@ -9,24 +9,23 @@ import java.text.NumberFormat;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.FormatStyle;
-import java.util.Arrays;
-import java.util.Locale;
-import java.util.ResourceBundle;
+import java.util.*;
 
 /**
  * @author an2s
  **/
 public class ProductManager {
 
-    private Product product;
-    private Review[] reviews = new Review[5];
+    // private Product product;
+    // private Review[] reviews = new Review[5];
+    private Map<Product, List<Review>> products = new HashMap<>();
     private Locale locale;
     private ResourceBundle resourceBundle;
     private DateTimeFormatter dateTimeFormatter;
     private NumberFormat numberFormat;
 
 
-    public ProductManager(Locale locale){
+    public ProductManager(Locale locale) {
         this.locale = locale;
         resourceBundle = ResourceBundle.getBundle("_4_implement_inheritance_and_use_records.Practice.data.resources", locale);
         dateTimeFormatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT)
@@ -34,37 +33,42 @@ public class ProductManager {
         numberFormat = NumberFormat.getCurrencyInstance(locale);
     }
 
-    public Product createProduct(int id, String name, BigDecimal price, Rating rating, LocalDate bestBefore){
-        product = new Food(id, name, price, rating, bestBefore);
+    public Product createProduct(int id, String name, BigDecimal price, Rating rating, LocalDate bestBefore) {
+        Product product = new Food(id, name, price, rating, bestBefore);
+        products.putIfAbsent(product, new ArrayList<>());
         return product;
     }
 
-    public Product createProduct(int id, String name, BigDecimal price, Rating rating){
-        product = new Drink(id, name, price, rating);
+    public Product createProduct(int id, String name, BigDecimal price, Rating rating) {
+        Product product = new Drink(id, name, price, rating);
+        products.putIfAbsent(product, new ArrayList<>());
         return product;
     }
 
-    public Product reviewProduct(Product product, Rating rating, String comments){
-        if (reviews[reviews.length - 1] != null){
-            reviews = Arrays.copyOf(reviews, reviews.length+5);
-        }
+    public Product reviewProduct(Product product, Rating rating, String comments) {
+
+        List<Review> reviews = products.get(product);
+
+        products.remove(product);
+        Review review = new Review(rating, comments);
+        reviews.add(review);
+
         int sum = 0, i = 0;
         boolean reviewed = false;
-        while(i < reviews.length && !reviewed){
-            if (reviews[i] == null) {
-                reviews[i] = new Review(rating, comments);
-                reviewed = true;
-            }
-            sum+=reviews[i].rating().ordinal();
-            i++;
-        };
-        this.product = product.applyRating(Rateable.convertToRating(Math.round((float) sum/i)));
-        return this.product;
+
+        for (Review r : reviews) {
+            sum += r.rating().ordinal();
+        }
+
+        product = product.applyRating(Rateable.convertToRating(Math.round((float) sum / reviews.size())));
+        products.put(product, reviews);
+        return product;
     }
 
-    public void printProductReport(){
+    public void printProductReport(Product product) {
         StringBuilder txt = new StringBuilder();
-        String type = switch (product){
+        List<Review> reviews = products.get(product);
+        String type = switch (product) {
             case Food food -> resourceBundle.getString("food");
             case Drink drink -> resourceBundle.getString("drink");
         };
@@ -75,17 +79,13 @@ public class ProductManager {
                 dateTimeFormatter.format(product.getBestBefore()),
                 type));
         txt.append('\n');
-        for(Review r : reviews){
-            if(r != null){
-                txt.append(MessageFormat.format(resourceBundle.getString("review"),
-                        r.rating().getStars(),
-                        r.comments()));
-                txt.append('\n');
-            } else {
-                break;
-            }
+        for (Review r : reviews) {
+            txt.append(MessageFormat.format(resourceBundle.getString("review"),
+                    r.rating().getStars(),
+                    r.comments()));
+            txt.append('\n');
         }
-        if (reviews == null){
+        if (reviews.isEmpty()) {
             txt.append(resourceBundle.getString("no.reviews"));
             txt.append('\n');
         }
