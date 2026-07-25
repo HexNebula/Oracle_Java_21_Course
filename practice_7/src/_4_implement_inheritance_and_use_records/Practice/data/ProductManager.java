@@ -19,19 +19,63 @@ public class ProductManager {
     // private Product product;
     // private Review[] reviews = new Review[5];
     private Map<Product, List<Review>> products = new HashMap<>();
-    private Locale locale;
-    private ResourceBundle resourceBundle;
-    private DateTimeFormatter dateTimeFormatter;
-    private NumberFormat numberFormat;
+    private ResourceFormatter formatter;
+    private static Map<String, ResourceFormatter> formatters =
+            Map.of("en-UK", new ResourceFormatter(Locale.UK),
+                    "en-US", new ResourceFormatter(Locale.US),
+                    "fr-FR", new ResourceFormatter(Locale.FRANCE),
+                    "ru-RU", new ResourceFormatter(Locale.of("ru", "RU")),
+                    "zh-CH", new ResourceFormatter(Locale.CHINA));
 
+    private static class ResourceFormatter {
+        private Locale locale;
+        private ResourceBundle resourceBundle;
+        private DateTimeFormatter dateTimeFormatter;
+        private NumberFormat numberFormat;
+
+        private ResourceFormatter(Locale locale) {
+            this.locale = locale;
+            this.resourceBundle = ResourceBundle.getBundle("_4_implement_inheritance_and_use_records.Practice.data.resources", locale);
+            this.dateTimeFormatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT)
+                    .localizedBy(locale);
+            this.numberFormat = NumberFormat.getCurrencyInstance(locale);
+        }
+
+
+        private String formatProduct(Product product) {
+            String type = switch (product) {
+                case Food food -> resourceBundle.getString("food");
+                case Drink drink -> resourceBundle.getString("drink");
+            };
+
+            return MessageFormat.format(resourceBundle.getString("product"),
+                    product.getName(),
+                    numberFormat.format(product.getPrice()),
+                    product.getRating().getStars(),
+                    dateTimeFormatter.format(product.getBestBefore()),
+                    type);
+        }
+
+        private String formatReview(Review review) {
+            return MessageFormat.format(resourceBundle.getString("review"),
+                    review.rating().getStars(),
+                    review.comments());
+        }
+
+        private String getText(String key) {
+            return resourceBundle.getString(key);
+        }
+    }
+
+
+    public ProductManager(String languageTag) {
+        changeLocale(languageTag);
+    }
 
     public ProductManager(Locale locale) {
-        this.locale = locale;
-        resourceBundle = ResourceBundle.getBundle("_4_implement_inheritance_and_use_records.Practice.data.resources", locale);
-        dateTimeFormatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT)
-                .localizedBy(locale);
-        numberFormat = NumberFormat.getCurrencyInstance(locale);
+        this(locale.toLanguageTag());
     }
+
 
     public Product createProduct(int id, String name, BigDecimal price, Rating rating, LocalDate bestBefore) {
         Product product = new Food(id, name, price, rating, bestBefore);
@@ -45,10 +89,10 @@ public class ProductManager {
         return product;
     }
 
-    public Product findProduct(int productId){
+    public Product findProduct(int productId) {
         Product result = null;
-        for(Product product : products.keySet()){
-            if (product.getId() == productId){
+        for (Product product : products.keySet()) {
+            if (product.getId() == productId) {
                 result = product;
                 break;
             }
@@ -86,32 +130,40 @@ public class ProductManager {
     public void printProductReport(Product product) {
         StringBuilder txt = new StringBuilder();
         List<Review> reviews = products.get(product);
-        String type = switch (product) {
-            case Food food -> resourceBundle.getString("food");
-            case Drink drink -> resourceBundle.getString("drink");
-        };
-        txt.append(MessageFormat.format(resourceBundle.getString("product"),
-                product.getName(),
-                numberFormat.format(product.getPrice()),
-                product.getRating().getStars(),
-                dateTimeFormatter.format(product.getBestBefore()),
-                type));
+        txt.append(formatter.formatProduct(product));
         txt.append('\n');
         for (Review r : reviews) {
-            txt.append(MessageFormat.format(resourceBundle.getString("review"),
-                    r.rating().getStars(),
-                    r.comments()));
+            txt.append(formatter.formatReview(r));
             txt.append('\n');
         }
         if (reviews.isEmpty()) {
-            txt.append(resourceBundle.getString("no.reviews"));
-            txt.append('\n');
+            formatter.getText("no.reviews");
         }
         System.out.println(txt);
     }
 
     public void printProductReport(int id) {
         printProductReport(findProduct(id));
+    }
+
+    public void printProducts(Comparator<Product> sorter){
+        List<Product> productList = new ArrayList<>(products.keySet());
+        productList.sort(sorter);
+        StringBuilder txt = new StringBuilder();
+        for(Product p : productList){
+            txt.append(formatter.formatProduct(p));
+            txt.append('\n');
+        }
+        System.out.println(txt);
+    }
+
+    public void changeLocale(String languageTag) {
+        formatter = formatters.getOrDefault(languageTag, formatters.get("en-UK"));
+    }
+
+
+    public static Set<String> getSupportedLocals() {
+        return formatters.keySet();
     }
 
 
