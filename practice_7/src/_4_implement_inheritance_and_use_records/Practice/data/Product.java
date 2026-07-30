@@ -4,13 +4,14 @@ import _3_classes_and_objects.Practice.data.Rating;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.util.*;
+import java.util.*; // [9.1] widened from `java.util.Objects` when collections came in
 
 import static java.math.RoundingMode.HALF_UP;
 
 /**
  * @author an2s
  **/
+// [7.1] `implements Rateable<Product>` added — rating behaviour moved out into the interface.
 public sealed abstract class Product implements Rateable<Product> permits Food, Drink {
     private final int id;
     private final String name;
@@ -72,6 +73,9 @@ public sealed abstract class Product implements Rateable<Product> permits Food, 
         // Not-null check isn't necessary since instanceof null return false anyways
         if (!(o instanceof Product)) return false;
         Product product = (Product) o;
+        // [9.2] name comparison dropped (was `id == product.id && name.equals(product.name)`).
+        //       Needed because applyRating returns a new Product and the map lookup must still
+        //       match on id alone — and it keeps equals consistent with hashCode(id).
         return (id == product.id);
     }
 

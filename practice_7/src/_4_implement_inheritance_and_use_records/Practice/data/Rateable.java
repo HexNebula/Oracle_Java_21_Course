@@ -4,6 +4,11 @@ import _3_classes_and_objects.Practice.data.Rating;
 
 /**
  * @author an2s
+ *
+ * [7.1] 7bec88c — whole file is new. Pulls rating behaviour out of Product into a generic
+ * interface: one abstract method (applyRating(Rating)) plus default/static helpers.
+ * convertToRating(int) later becomes the thing ProductManager uses to turn an averaged
+ * ordinal back into a Rating ([8.1] onward). Unchanged since.
  **/
 
 @FunctionalInterface

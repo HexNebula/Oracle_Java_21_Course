@@ -5,6 +5,8 @@ import _3_classes_and_objects.Practice.data.Rating;
 /**
  * @author an2s
  **/
+// [9.2] `implements Comparable<Review>` added so Collections.sort(reviews) in
+//       ProductManager.reviewProduct can order reviews by rating.
 public record Review(Rating rating, String comments) implements Comparable<Review> {
     @Override
     public String toString() {

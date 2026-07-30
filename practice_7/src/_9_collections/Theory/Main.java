@@ -8,6 +8,11 @@ import java.util.*;
 
 /**
  * @author an2s
+ *
+ * [9.1] 82a1a6a — created as an empty stub alongside Product/Food/Drink.
+ * [9.2] c1b90a9 — filled in: List/Set/Deque construction forms, the LinkedList index gap,
+ *                 and the read-only Set.of behaviour. Sandbox for the Collections API that
+ *                 the ProductManager rewrite ([9.1]) started depending on.
  **/
 public class Main {
     public static void main(String[] args) {
