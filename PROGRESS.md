@@ -21,7 +21,8 @@ Inline `// [tag]` comments in the source point back to the tags below.
 | `[9.2]` | `c1b90a9` | | Practice 9-2 → Review sort and Product search |
 | `[9.2b]` | `6026f29` | `practice_9.2` | drop the `p1 = pm.reviewProduct(...)` reassignments |
 | `[10]` | `614f2a7` | `practice_10`, `practice_11` | "man this is just exhausting" — ResourceFormatter + Comparator sorting |
-| `[11]` | *uncommitted* | `practice_11` | Streams: pipelines replace the imperative loops, plus filtering and grouping |
+| `[11]` | `e49551c` | `practice_11` | Streams: pipelines replace the imperative loops, plus filtering and grouping |
+| `[12]` | *uncommitted* | `practice_12` | Exceptions, logging, and text parsing |
 
 ---
 
@@ -124,7 +125,7 @@ Two things quietly broke here (both since fixed, uncommitted):
    `Shop` passes the string `"en-GB"`, which also missed. Fixed: key renamed to
    `"en-GB"` and the fallback updated to match.
 
-## `[11]` uncommitted — Streams
+## `[11]` e49551c — Streams
 
 Every imperative loop left in `ProductManager` becomes a stream pipeline. The old versions
 are kept in block comments right above each rewrite, which makes this the easiest commit
@@ -157,6 +158,57 @@ Not a bug, though it looks like one: `getDiscounts()` reports `£0.00` for drink
 most of the day. `Drink.getDiscount()` only applies the discount between 11:30 and 14:30
 and returns `BigDecimal.ZERO` outside that window.
 
+## `[12]` uncommitted — Exceptions, logging, parsing
+
+Three related changes: errors stop being silent, they get logged instead of printed, and
+input stops being typed method arguments.
+
+- **new** `ProductManagerException extends Exception` — checked, three constructors
+  (no-arg / message / message+cause).
+- `findProduct` no longer returns `null` on a miss; it `orElseThrow`s the new exception.
+  Every caller had to react, which is the whole point:
+  - `reviewProduct(int, ...)` — `if (product == null) return null` became a `catch` that logs
+    at `INFO` and returns null. Same result, but the reason is recorded.
+  - `printProductReport(int)` — wraps the call in `try/catch`; before this a bad id would
+    have NPE'd inside `printProductReport(Product)`.
+- **new** `static final Logger logger` (`java.util.logging`), replacing the swallow-and-return
+  style used everywhere until now.
+- **new** `config.properties` — `product.data.format` and `review.data.format`. Kept separate
+  from `resources*.properties` on purpose: that file is *output* text, this one is *input*
+  patterns. Loaded into two `MessageFormat` fields.
+- **new** `parseReview(String)` — `MessageFormat.parse` in reverse, then the usual
+  `reviewProduct`. Catches `ParseException` (line shape wrong) and `NumberFormatException`
+  (line shape fine, contents not numeric) separately.
+- **new** `parseProduct(String)` — `values[0]` is the type discriminator; `"F"` also parses
+  `values[5]` as a `LocalDate`. Multi-catch (`ParseException | NumberFormatException |
+  DateTimeParseException`) since all three get identical handling.
+- `printProductReport(Product)` gained a `Collections.sort(reviews)`. Redundant when reviews
+  arrive via `reviewProduct`, but `parseReview` is now an entry point too.
+- `Shop`: `p1`..`p6` locals finally deleted; five `reviewProduct` calls and one `createProduct`
+  replaced by parsed text lines; `printProductReport(101)` re-enabled before any review lands,
+  so the no-reviews branch actually gets exercised.
+
+Fixed while annotating:
+
+- Both `catch` blocks in `parseReview` called `logger.log(level, msg, e.getMessage())`. That
+  binds `log(Level, String, Object)` — the parameter-substitution overload — so the exception
+  was thrown away and **no stack trace was ever recorded**. `parseProduct` passes `e` and gets
+  one. Changed both to `e`.
+- `parseReview` declared `throws NumberFormatException` while catching that same exception
+  inside. Removed.
+- `Shop` had an accidental IDE auto-import of `javax.sound.midi.Soundbank`. Removed.
+
+Still open, needs a decision:
+
+- `product.data.format` declares six placeholders, so a `"D"` line (five fields — no
+  best-before date) can never parse. `parseProduct("D, 201, Water, 0.99, 4")` logs
+  `java.text.ParseException: MessageFormat parse error!` and creates nothing. Only `"F"`
+  lines work as written. Fix is either a second `drink.data.format` key with five
+  placeholders, or padding drink lines with a trailing empty field.
+- `ProductManagerException` triggers a `javac -Xlint:serial` warning (no `serialVersionUID`).
+  Harmless for a course project; add `private static final long serialVersionUID = 1L;` to
+  silence it.
+
 ---
 
 ## Dead code still in the tree
@@ -165,5 +217,5 @@ and returns `BigDecimal.ZERO` outside that window.
   leftovers from the array-slot scan. `[9.1]` replaced that loop with a for-each.
 - `_9_collections/Theory/Food` and `Drink` each declare a `private String name` that
   shadows the inherited one and is never used.
-- `Shop`: `p1`..`p6` locals, and the `Collections` / `IntStream` / `Stream` / `Locale`
-  imports.
+- `Shop`: the `Collections` / `IntStream` / `Stream` / `Locale` imports. (`p1`..`p6` were
+  deleted in `[12]`.)

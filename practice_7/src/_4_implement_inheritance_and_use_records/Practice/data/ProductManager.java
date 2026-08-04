@@ -6,11 +6,15 @@ import _3_classes_and_objects.Practice.data.Rating;
 import java.math.BigDecimal;
 import java.text.MessageFormat;
 import java.text.NumberFormat;
+import java.text.ParseException;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.time.format.FormatStyle;
 import java.util.*;
 import java.util.function.Predicate;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
 /**
@@ -24,7 +28,8 @@ import java.util.stream.Collectors;
  * [9.2]  c1b90a9  review sorting + findProduct/id-based overloads
  * [9.2b] 6026f29  callers stop reassigning the returned Product
  * [10]   614f2a7  ResourceFormatter + Comparator-driven printProducts
- * [11]   uncommitted  imperative loops rewritten as Stream pipelines; filtering + grouping
+ * [11]   e49551c  imperative loops rewritten as Stream pipelines; filtering + grouping
+ * [12]   uncommitted  checked ProductManagerException, java.util.logging, MessageFormat parsing
  **/
 public class ProductManager {
 
@@ -37,7 +42,15 @@ public class ProductManager {
     private Map<Product, List<Review>> products = new HashMap<>();
     // [10] the four raw formatting fields below moved into the ResourceFormatter inner class,
     //      and the manager now just points at one of the pre-built formatters.
+    // [12] new: config.properties holds the *input* text patterns, kept separate from
+    //      resources*.properties (which is output/display text). MessageFormat runs in reverse
+    //      here — parse() instead of format().
+    private ResourceBundle config = ResourceBundle.getBundle("_4_implement_inheritance_and_use_records.Practice.data.config");
+    private MessageFormat reviewFormat = new MessageFormat(config.getString("review.data.format"));
+    private MessageFormat productFormat = new MessageFormat(config.getString("product.data.format"));
     private ResourceFormatter formatter;
+    // [12] new: java.util.logging replaces the swallowed-error / return-null style used until now.
+    private static final Logger logger = Logger.getLogger(ProductManager.class.getName());
     private static Map<String, ResourceFormatter> formatters =
             // keys must match Locale#toLanguageTag output — Locale.UK is "en-GB", not "en-UK"
             Map.of("en-GB", new ResourceFormatter(Locale.UK), "en-US", new ResourceFormatter(Locale.US), "fr-FR", new ResourceFormatter(Locale.FRANCE), "ru-RU", new ResourceFormatter(Locale.of("ru", "RU")), "zh-CH", new ResourceFormatter(Locale.CHINA));
@@ -108,7 +121,10 @@ public class ProductManager {
     //       instead of holding onto Product references.
     // [11]  the manual loop + `result`/`break` became filter().findFirst(). Same linear scan,
     //       but short-circuiting is now the stream's job. Old version kept below for contrast.
-    public Product findProduct(int productId) {
+    // [12]  stops returning null on a miss and throws a checked ProductManagerException instead,
+    //       which pushes the "what do we do about it" decision onto every caller. That's the
+    //       whole point of the lab — the try/catch blocks below are the fallout.
+    public Product findProduct(int productId) throws ProductManagerException {
         /*
         Product result = null;
         for (Product product : products.keySet()) {
@@ -122,7 +138,8 @@ public class ProductManager {
         return products.keySet().stream()
                 .filter(p -> p.getId() == productId)
                 .findFirst()
-                .orElse(null); // [11] orElse, not orElseGet — the value is a constant, no supplier needed
+                // [11] was orElse(null); [12] orElseThrow — the supplier only runs on a miss.
+                .orElseThrow(() -> new ProductManagerException("Product with id: " + productId + " not found"));
     }
 
     // [7.2] first version: `review = new Review(...)` + `product.applyRating(rating)` — one review, rating
@@ -156,13 +173,13 @@ public class ProductManager {
         product = product.applyRating(Rateable.convertToRating(Math.round((float) sum / reviews.size())));
          */
         product = product.applyRating(Rateable.convertToRating(
-                (int) Math.round(
-                        reviews.stream()
-                                .mapToInt(r -> r.rating().ordinal())
-                                .average()
-                                .orElse(0)
+                        (int) Math.round(
+                                reviews.stream()
+                                        .mapToInt(r -> r.rating().ordinal())
+                                        .average()
+                                        .orElse(0)
+                        )
                 )
-            )
         );
 
         products.put(product, reviews);
@@ -170,9 +187,17 @@ public class ProductManager {
     }
 
     // [9.2] new: id-based overload, so Shop no longer needs to pass Product references around.
+    // [12]  was `if (product == null) return null`. Same outcome for the caller, but the reason
+    //       now gets logged instead of vanishing. Level.INFO, not WARNING: a missing id is a
+    //       caller mistake, not a broken manager.
     public Product reviewProduct(int id, Rating rating, String comments) {
-        Product product = findProduct(id);
-        if (product == null) return null;
+        Product product = null;
+        try {
+            product = findProduct(id);
+        } catch (ProductManagerException e) {
+            logger.log(Level.INFO, e.getMessage());
+            return null;
+        }
         return reviewProduct(product, rating, comments);
     }
 
@@ -187,6 +212,9 @@ public class ProductManager {
     public void printProductReport(Product product) {
         StringBuilder txt = new StringBuilder();
         List<Review> reviews = products.get(product);
+        // [12] re-sort here as well as in reviewProduct — needed now that parseReview is the
+        //      entry point, since nothing guarantees the caller went through reviewProduct.
+        Collections.sort(reviews);
         txt.append(formatter.formatProduct(product));
         txt.append('\n');
 //        for (Review r : reviews) {
@@ -211,7 +239,11 @@ public class ProductManager {
 
     // [9.2] new: id-based overload matching reviewProduct(int, ...).
     public void printProductReport(int id) {
-        printProductReport(findProduct(id));
+        try {
+            printProductReport(findProduct(id));
+        } catch (ProductManagerException e) {
+            logger.log(Level.INFO, e.getMessage());
+        }
     }
 
     // [10] new: dumps every product sorted by a caller-supplied Comparator — the first place
@@ -262,19 +294,66 @@ public class ProductManager {
     //      through the locale's currency formatter — so the Map values come back display-ready.
     //      Note Drink.getDiscount() is happy-hour gated (11:30–14:30) and returns ZERO outside
     //      that window, so drink buckets legitimately read as 0.00 most of the day.
-    public Map<String, String> getDiscounts(){
+    public Map<String, String> getDiscounts() {
         return products.keySet()
                 .stream()
                 .collect(Collectors.groupingBy(
-                        product -> product.getRating().getStars(),
-                        Collectors.collectingAndThen(
-                                Collectors.summingDouble(
-                                        product -> product.getDiscount().doubleValue()
-                                ),
-                                discount -> formatter.numberFormat.format(discount)
+                                product -> product.getRating().getStars(),
+                                Collectors.collectingAndThen(
+                                        Collectors.summingDouble(
+                                                product -> product.getDiscount().doubleValue()
+                                        ),
+                                        discount -> formatter.numberFormat.format(discount)
                                 )
                         )
                 );
+    }
+
+    // [12] new: builds a review from one line of text instead of typed arguments.
+    //      Two failure modes, caught separately: ParseException (line doesn't match the
+    //      "{0}, {1}, {2}" pattern) and NumberFormatException (it matched, but the id or
+    //      star count isn't an int). Neither escapes — a bad line is skipped, not fatal.
+    //      Fixed: both catches passed `e.getMessage()`, which binds the
+    //      log(Level, String, Object) overload — the Throwable was dropped, so no stack
+    //      trace was ever recorded. Passing `e` picks log(Level, String, Throwable).
+    //      Fixed: the method declared `throws NumberFormatException` while catching it.
+    public void parseReview(String text) {
+        try {
+            Object[] values = reviewFormat.parse(text);
+            reviewProduct(Integer.parseInt((String) values[0]),
+                    Rateable.convertToRating(Integer.parseInt((String) values[1])),
+                    (String) values[2]);
+        } catch (ParseException e) {
+            logger.log(Level.WARNING, "Error parsing review " + text, e);
+        } catch (NumberFormatException e){
+            logger.log(Level.WARNING, "Error parsing numeric value from " + text, e);
+        }
+    }
+
+    // [12] new: same idea for products. values[0] is the type discriminator — "D" builds a
+    //      Drink, "F" also parses values[5] as the best-before date. Multi-catch here because
+    //      all three failures get identical handling.
+    //      NOTE: config's product.data.format has six placeholders, so a "D" line with five
+    //      fields never parses. See PROGRESS.md — only "F" lines work as written.
+    public void parseProduct(String text){
+        try{
+            Object[] values = productFormat.parse(text);
+            int id = Integer.parseInt((String) values[1]);
+            String name = (String) values[2];
+            BigDecimal value = BigDecimal.valueOf(Double.parseDouble((String) values[3]));
+            Rating rating = Rateable.convertToRating(Integer.parseInt((String) values[4]));
+            switch ((String) values[0]){
+                case "D":
+                    createProduct(id, name, value, rating);
+                    break;
+                case "F":
+                    LocalDate date = LocalDate.parse((String) values[5]);
+                    createProduct(id, name, value, rating, date);
+                    break;
+            }
+        } catch (ParseException | NumberFormatException | DateTimeParseException e){
+            logger.log(Level.WARNING, "Error parsing product "+text, e);
+        }
     }
 
 
