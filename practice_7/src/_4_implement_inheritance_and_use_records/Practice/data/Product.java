@@ -2,6 +2,7 @@ package _4_implement_inheritance_and_use_records.Practice.data;
 
 import _3_classes_and_objects.Practice.data.Rating;
 
+import java.io.Serializable;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.*; // [9.1] widened from `java.util.Objects` when collections came in
@@ -12,7 +13,10 @@ import static java.math.RoundingMode.HALF_UP;
  * @author an2s
  **/
 // [7.1] `implements Rateable<Product>` added — rating behaviour moved out into the interface.
-public sealed abstract class Product implements Rateable<Product> permits Food, Drink {
+// [13] `Serializable` added so ProductManager.dumpData can write the whole map with
+//      ObjectOutputStream. Marker interface — no methods, it just grants permission.
+//      Food and Drink inherit it, which is why javac warns about serialVersionUID on all three.
+public sealed abstract class Product implements Rateable<Product>, Serializable permits Food, Drink {
     private final int id;
     private final String name;
     private final BigDecimal price;

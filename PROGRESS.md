@@ -22,7 +22,8 @@ Inline `// [tag]` comments in the source point back to the tags below.
 | `[9.2b]` | `6026f29` | `practice_9.2` | drop the `p1 = pm.reviewProduct(...)` reassignments |
 | `[10]` | `614f2a7` | `practice_10`, `practice_11` | "man this is just exhausting" — ResourceFormatter + Comparator sorting |
 | `[11]` | `e49551c` | `practice_11` | Streams: pipelines replace the imperative loops, plus filtering and grouping |
-| `[12]` | *uncommitted* | `practice_12` | Exceptions, logging, and text parsing |
+| `[12]` | `9b71ded` | `practice_12` | Exceptions, logging, and text parsing |
+| `[13]` | *uncommitted* | `practice_13` | java.io / NIO.2: file reports, CSV loading, serialized dumps |
 
 ---
 
@@ -158,7 +159,7 @@ Not a bug, though it looks like one: `getDiscounts()` reports `£0.00` for drink
 most of the day. `Drink.getDiscount()` only applies the discount between 11:30 and 14:30
 and returns `BigDecimal.ZERO` outside that window.
 
-## `[12]` uncommitted — Exceptions, logging, parsing
+## `[12]` 9b71ded — Exceptions, logging, parsing
 
 Three related changes: errors stop being silent, they get logged instead of printed, and
 input stops being typed method arguments.
@@ -205,9 +206,84 @@ Still open, needs a decision:
   `java.text.ParseException: MessageFormat parse error!` and creates nothing. Only `"F"`
   lines work as written. Fix is either a second `drink.data.format` key with five
   placeholders, or padding drink lines with a trailing empty field.
+  **Still open in `[13]`, and it matters more now** — `loadAllData` reads product CSVs from
+  disk, so any `D` file on disk is skipped silently.
 - `ProductManagerException` triggers a `javac -Xlint:serial` warning (no `serialVersionUID`).
   Harmless for a course project; add `private static final long serialVersionUID = 1L;` to
-  silence it.
+  silence it. `[13]` added three more of the same warning (`Product`, `Food`, `Drink`).
+
+## `[13]` uncommitted — java.io and NIO.2
+
+Data stops living only in memory. Three separate I/O mechanisms land at once, and they are
+easy to confuse:
+
+| | writes | reads | format |
+|---|---|---|---|
+| **reports** | `printProductReport` | nobody | text, human-facing output |
+| **data** | nobody (yet) | `loadAllData` | CSV, human-editable input |
+| **temp** | `dumpData` | `restoreData` | Java serialization, binary snapshot |
+
+- **new** folder config in `config.properties`: `reports.folder`, `data.folder`, `temp.folder`,
+  plus name templates `report.file`, `product.data.file`, `reviews.data.file`, `temp.file`.
+- `review.data.format` drops its leading id field (`{0}, {1}` instead of `{0}, {1}, {2}`) —
+  reviews now live in `reviews{id}.csv`, so the file name carries the id.
+- `printProductReport(Product)` stops writing to stdout and writes
+  `reports/product{id}report.txt` through a `PrintWriter` → `OutputStreamWriter` →
+  `OutputStream` decorator stack in try-with-resources. It now `throws IOException`; the
+  `printProductReport(int)` overload catches it at `SEVERE`. **This is why `Shop` went quiet** —
+  only `printProducts` still prints.
+- **new** `loadAllData` / `loadProduct` / `loadReviews` — rebuild the catalogue from CSV.
+  Called from the `ProductManager(String)` constructor, so a manager boots populated.
+- **new** `dumpData` / `restoreData` — serialize the whole `Map` to `temp/{Instant}.tmp` and
+  read it back, deleting the file on close (`StandardOpenOption.DELETE_ON_CLOSE`). Both private,
+  so `Shop` can't call them; the calls there are commented out.
+- `Product` and `Review` now `implements Serializable` — required by `dumpData`, since the map
+  keys *and* values have to be serializable.
+- `parseProduct` and `parseReview` went private and now **return** what they built instead of
+  applying it, so the loaders can assemble the map themselves.
+- `Shop`: most calls commented out, one new product (164, Tajine) with four reviews.
+
+Fixed while annotating:
+
+- **`loadAllData` threw away everything it loaded.** It declared a local
+  `Map<Product, List<Review>> products` that shadowed the field, so the assembled map was
+  built and discarded. Products still showed up — but only as a side effect of
+  `loadProduct` → `parseProduct` → `createProduct` putting them in the field with an *empty*
+  list. Every review read off disk was silently dropped. Verified: a `reviews201.csv` with two
+  reviews produced a report reading `Not Reviewed`; after the fix both reviews appear.
+- **Reports were never truncated.** `Files.newOutputStream(file, CREATE)` implies `WRITE` but
+  not `TRUNCATE_EXISTING`, so rewriting a report with shorter content left the tail of the old
+  one behind. Verified: a rerun over a longer file left `HIRD STALE LINE XXXXX` at the bottom.
+  Added `TRUNCATE_EXISTING`.
+- **Four unclosed streams.** `Files.list` and `Files.lines` return streams that hold an open
+  directory/file handle and must be closed; `loadAllData`, `loadProduct`, `loadReviews` and
+  `restoreData` all leaked one. Wrapped in try-with-resources.
+- `printProductReport` assumed `reportsFolder` existed. `dumpData` creates its folder, this
+  didn't — a fresh clone would hit `NoSuchFileException` on the first report. Creates it now.
+- `loadReviews` returned `null` on `IOException`, and `Collectors.toMap` throws
+  `NullPointerException` on a null value — one unreadable review file would have killed the
+  entire load. Starts as an empty list now.
+- `new OutputStreamWriter(out, "UTF-8")` uses the String overload, which declares
+  `UnsupportedEncodingException` for a charset that is guaranteed to exist. Swapped to
+  `StandardCharsets.UTF_8`.
+- `loadProduct` did `dataFolder.resolve(file)` on a path `Files.list` already returned as
+  absolute — a no-op that read as meaningful. Dropped.
+- `restoreData` cast to the raw type `(HashMap)`; changed to `(Map<Product, List<Review>>)`,
+  which is what the `@SuppressWarnings("unchecked")` was already covering.
+
+Still open, needs a decision:
+
+- **The folder paths in `config.properties` are absolute and machine-specific**
+  (`/home/an2s/Programming/java/...`). The project won't run anywhere else. Options: relative
+  paths resolved against the working directory, or a `-D` system property.
+- `data.folder` points at the *source* package directory, mixing generated CSV data in with
+  `.java` and `.properties` files. Worth a folder of its own.
+- `product.data.file` is defined in the config but never read — `loadAllData` hardcodes the
+  `startsWith("product")` filter instead.
+- `dumpData` / `restoreData` are private and called from nowhere. Dead until something calls
+  them.
+- Nothing ever *writes* the CSV files that `loadAllData` reads. The load path is only
+  exercisable by hand-authoring files in `data.folder`.
 
 ---
 

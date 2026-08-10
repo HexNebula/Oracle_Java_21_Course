@@ -3,10 +3,16 @@ package _4_implement_inheritance_and_use_records.Practice.data;
 import _4_implement_inheritance_and_use_records.Practice.data.Product;
 import _3_classes_and_objects.Practice.data.Rating;
 
+import java.io.*;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.text.MessageFormat;
 import java.text.NumberFormat;
 import java.text.ParseException;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -16,6 +22,7 @@ import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * @author an2s
@@ -29,7 +36,8 @@ import java.util.stream.Collectors;
  * [9.2b] 6026f29  callers stop reassigning the returned Product
  * [10]   614f2a7  ResourceFormatter + Comparator-driven printProducts
  * [11]   e49551c  imperative loops rewritten as Stream pipelines; filtering + grouping
- * [12]   uncommitted  checked ProductManagerException, java.util.logging, MessageFormat parsing
+ * [12]   9b71ded  checked ProductManagerException, java.util.logging, MessageFormat parsing
+ * [13]   uncommitted  java.io / NIO.2 — reports written to files, CSV loading, serialized dumps
  **/
 public class ProductManager {
 
@@ -54,6 +62,13 @@ public class ProductManager {
     private static Map<String, ResourceFormatter> formatters =
             // keys must match Locale#toLanguageTag output — Locale.UK is "en-GB", not "en-UK"
             Map.of("en-GB", new ResourceFormatter(Locale.UK), "en-US", new ResourceFormatter(Locale.US), "fr-FR", new ResourceFormatter(Locale.FRANCE), "ru-RU", new ResourceFormatter(Locale.of("ru", "RU")), "zh-CH", new ResourceFormatter(Locale.CHINA));
+
+    // [13] new: three folders, all configured rather than hardcoded in Java. Note the values in
+    //      config.properties are absolute paths under /home/an2s — see PROGRESS.md, they make the
+    //      project non-portable.
+    private Path reportsFolder = Path.of(config.getString("reports.folder"));
+    private Path dataFolder = Path.of(config.getString("data.folder"));
+    private Path tempFolder = Path.of(config.getString("temp.folder"));
 
     // [10] new: bundles locale + bundle + date/number formatters into one reusable unit.
     //      Before this, ProductManager owned these fields directly and rebuilt them per instance,
@@ -94,6 +109,7 @@ public class ProductManager {
     // [10] new primary constructor: pick a formatter by language tag instead of building one.
     public ProductManager(String languageTag) {
         changeLocale(languageTag);
+        loadAllData(); // [13] the manager now boots with whatever is on disk instead of empty
     }
 
     // [7.2] originally THE constructor — it built resourceBundle/dateTimeFormatter/numberFormat inline.
@@ -209,32 +225,44 @@ public class ProductManager {
     //        That refactor also dropped the append on the no.reviews branch — restored below.
     // [11]   the review loop became a stream mapped to formatted lines and joined; the
     //        empty check turned into a proper if/else so the two paths are mutually exclusive.
-    public void printProductReport(Product product) {
-        StringBuilder txt = new StringBuilder();
+    // [13]   stops printing to stdout entirely — the report is written to
+    //        reports/product{id}report.txt instead. Hence the new `throws IOException`, and hence
+    //        Shop going quiet for every product it reports on.
+    public void printProductReport(Product product) throws IOException {
+        Path productFile = reportsFolder.resolve(MessageFormat.format(config.getString("report.file"), product.getId()));
         List<Review> reviews = products.get(product);
         // [12] re-sort here as well as in reviewProduct — needed now that parseReview is the
         //      entry point, since nothing guarantees the caller went through reviewProduct.
         Collections.sort(reviews);
-        txt.append(formatter.formatProduct(product));
-        txt.append('\n');
-//        for (Review r : reviews) {
-//            txt.append(formatter.formatReview(r));
-//            txt.append('\n');
-//        }
-//        if (reviews.isEmpty()) {
-//            txt.append(formatter.getText("no.reviews"));
-//            txt.append('\n');
-//        }
-        if (reviews.isEmpty()) {
-            txt.append(formatter.getText("no.reviews"));
-        } else {
-            txt.append(
-                    reviews.stream()
-                            .map(r -> formatter.formatReview(r) + '\n')
-                            .collect(Collectors.joining())
-            );
+        // [13] fixed: reportsFolder was assumed to exist. dumpData creates its folder, this didn't —
+        //      a fresh clone would get NoSuchFileException on the first report.
+        if (Files.notExists(reportsFolder)) {
+            Files.createDirectories(reportsFolder);
         }
-        System.out.println(txt);
+        // [13] PrintWriter -> OutputStreamWriter -> OutputStream: the classic decorator stack.
+        //      try-with-resources closes all three, and closing is what flushes the buffer.
+        //      fixed: CREATE alone implies WRITE but NOT truncation, so rewriting a report with
+        //      shorter content left the old tail behind. TRUNCATE_EXISTING added.
+        //      fixed: the "UTF-8" string overload throws UnsupportedEncodingException for a
+        //      charset that is guaranteed present; StandardCharsets.UTF_8 can't fail.
+        try (PrintWriter out = new PrintWriter(
+                new OutputStreamWriter(
+                        Files.newOutputStream(productFile,
+                                StandardOpenOption.CREATE,
+                                StandardOpenOption.TRUNCATE_EXISTING),
+                        StandardCharsets.UTF_8
+                ))) {
+            out.append(formatter.formatProduct(product) + System.lineSeparator());
+            if (reviews.isEmpty()) {
+                out.append(formatter.getText("no.reviews") + System.lineSeparator());
+            } else {
+                out.append(
+                        reviews.stream()
+                                .map(r -> formatter.formatReview(r) + System.lineSeparator())
+                                .collect(Collectors.joining())
+                );
+            }
+        }
     }
 
     // [9.2] new: id-based overload matching reviewProduct(int, ...).
@@ -243,6 +271,8 @@ public class ProductManager {
             printProductReport(findProduct(id));
         } catch (ProductManagerException e) {
             logger.log(Level.INFO, e.getMessage());
+        } catch (IOException e) {
+            logger.log(Level.SEVERE, "Error printing product report " + e.getMessage(), e);
         }
     }
 
@@ -308,6 +338,113 @@ public class ProductManager {
                         )
                 );
     }
+    // [13] new: reads the whole map back from the newest .tmp file via Java serialization, then
+    //      deletes it (DELETE_ON_CLOSE). Note this is a different mechanism from loadAllData —
+    //      dump/restore is a binary snapshot of the live object graph, loadAllData rebuilds it
+    //      from human-readable CSV. That's why Product and Review had to implement Serializable.
+    //      fixed: Files.list returns a Stream holding an open directory handle; it was never
+    //      closed. Wrapped in try-with-resources.
+    @SuppressWarnings("unchecked")
+    private void restoreData(){
+        try (Stream<Path> tempFiles = Files.list(tempFolder)) {
+            Path tempFile = tempFiles
+                    .filter(path -> path.getFileName().toString().endsWith("tmp"))
+                    .findFirst().orElseThrow();
+            try(ObjectInputStream in = new ObjectInputStream(
+                    Files.newInputStream(tempFile, StandardOpenOption.DELETE_ON_CLOSE)
+            )){
+                products = (Map<Product, List<Review>>) in.readObject();
+            }
+
+        } catch (Exception e) {
+            logger.log(Level.SEVERE, "Error restoring data " + e.getMessage(), e);
+        }
+    }
+
+    // [13] new: serializes the whole map to temp/{Instant}.tmp and then clears it, so the manager
+    //      can shed memory and pick it up later. Creates its folder first; printProductReport
+    //      didn't, which is what the fix above is about.
+    private void dumpData(){
+        try{
+            if(Files.notExists(tempFolder)){
+                Files.createDirectory(tempFolder);
+            }
+            Path tempFile = tempFolder.resolve(
+                    MessageFormat.format(config.getString("temp.file"), Instant.now())
+            );
+            try(ObjectOutputStream out = new ObjectOutputStream(
+                    Files.newOutputStream(tempFile, StandardOpenOption.CREATE)
+            )){
+                out.writeObject(products);
+                products = new HashMap<>();
+            }
+        }
+        catch (IOException e){
+            logger.log(Level.SEVERE, "Error dumping data " + e.getMessage() , e);
+        }
+    }
+
+    // [13] new: rebuilds the catalogue from CSV on the data folder — every product{id}.csv becomes
+    //      a Product, and each one's reviews{id}.csv becomes its review list. Called from the
+    //      constructor, so a manager comes up already populated.
+    //      fixed: the result was assigned to a LOCAL `Map products` that shadowed the field, so
+    //      the loaded map was built and thrown away. Products still appeared, but only as a side
+    //      effect of loadProduct -> parseProduct -> createProduct putting them in the field with
+    //      an EMPTY list — every review read off disk was silently discarded. Assigns the field now.
+    //      fixed: Files.list stream left open.
+    private void loadAllData(){
+        try (Stream<Path> files = Files.list(dataFolder)) {
+            products = files
+                    .filter(file -> file.getFileName().toString().startsWith("product"))
+                    .map(file -> loadProduct(file))
+                    .filter(product -> product != null)
+                    .collect(Collectors.toMap(product -> product,
+                            product -> loadReviews(product)));
+        } catch (IOException e) {
+            logger.log(Level.SEVERE, "Error loading data " + e.getMessage(), e);
+        }
+    }
+
+    // [13] new: one product per file, first line only. Reuses [12]'s parseProduct — which is why
+    //      that method changed from void to returning the Product it built.
+    //      fixed: Files.lines stream left open (this one holds a file handle, not a dir handle).
+    //      fixed: dataFolder.resolve(file) — `file` already comes back absolute from Files.list,
+    //      so resolve was a no-op that only looked meaningful.
+    private Product loadProduct(Path file){
+        Product product = null;
+        try (Stream<String> lines = Files.lines(file, StandardCharsets.UTF_8)) {
+            product = parseProduct(lines.findFirst().orElseThrow());
+        } catch (IOException e) {
+            logger.log(Level.WARNING, "Error loading product " + e.getMessage(), e);
+        }
+        return product;
+    }
+
+    // [13] new: one review per line. Missing file is normal (a product with no reviews yet), so
+    //      that path returns an empty list rather than logging.
+    //      fixed: Files.lines stream left open.
+    //      fixed: on IOException this returned null, and Collectors.toMap in loadAllData throws
+    //      NullPointerException on a null value — one unreadable review file killed the whole load.
+    //      Starts as an empty list instead.
+    private List<Review> loadReviews(Product product) {
+        List<Review> reviews = new ArrayList<>();
+        Path file = dataFolder.resolve(
+                MessageFormat.format(
+                        config.getString("reviews.data.file"), product.getId()
+                )
+        );
+        if (Files.exists(file)) {
+            try (Stream<String> lines = Files.lines(file, StandardCharsets.UTF_8)) {
+                reviews = lines
+                        .map(text -> parseReview(text))
+                        .filter(review -> review != null)
+                        .collect(Collectors.toList());
+            } catch (IOException e) {
+                logger.log(Level.WARNING, "Error loading reviews " + e.getMessage(), e);
+            }
+        }
+        return reviews;
+    }
 
     // [12] new: builds a review from one line of text instead of typed arguments.
     //      Two failure modes, caught separately: ParseException (line doesn't match the
@@ -317,17 +454,21 @@ public class ProductManager {
     //      log(Level, String, Object) overload — the Throwable was dropped, so no stack
     //      trace was ever recorded. Passing `e` picks log(Level, String, Throwable).
     //      Fixed: the method declared `throws NumberFormatException` while catching it.
-    public void parseReview(String text) {
+    // [13] no longer applies the review itself — it just builds and returns one, so loadReviews
+    //      can collect them. Went private, and review.data.format lost its id field ({0}, {1}
+    //      instead of {0}, {1}, {2}) because reviews now live in a per-product file whose NAME
+    //      carries the id.
+    private Review parseReview(String text) {
+        Review review = null;
         try {
             Object[] values = reviewFormat.parse(text);
-            reviewProduct(Integer.parseInt((String) values[0]),
-                    Rateable.convertToRating(Integer.parseInt((String) values[1])),
-                    (String) values[2]);
+            review = new Review(Rateable.convertToRating(Integer.parseInt((String) values[0])), (String) values[1]);
         } catch (ParseException e) {
             logger.log(Level.WARNING, "Error parsing review " + text, e);
-        } catch (NumberFormatException e){
+        } catch (NumberFormatException e) {
             logger.log(Level.WARNING, "Error parsing numeric value from " + text, e);
         }
+        return review;
     }
 
     // [12] new: same idea for products. values[0] is the type discriminator — "D" builds a
@@ -335,25 +476,29 @@ public class ProductManager {
     //      all three failures get identical handling.
     //      NOTE: config's product.data.format has six placeholders, so a "D" line with five
     //      fields never parses. See PROGRESS.md — only "F" lines work as written.
-    public void parseProduct(String text){
-        try{
+    // [13] returns the created Product instead of void, so loadProduct has something to key the
+    //      review list on. Went private too — Shop no longer feeds it text directly.
+    private Product parseProduct(String text) {
+        Product product = null;
+        try {
             Object[] values = productFormat.parse(text);
             int id = Integer.parseInt((String) values[1]);
             String name = (String) values[2];
             BigDecimal value = BigDecimal.valueOf(Double.parseDouble((String) values[3]));
             Rating rating = Rateable.convertToRating(Integer.parseInt((String) values[4]));
-            switch ((String) values[0]){
+            switch ((String) values[0]) {
                 case "D":
-                    createProduct(id, name, value, rating);
+                    product = createProduct(id, name, value, rating);
                     break;
                 case "F":
                     LocalDate date = LocalDate.parse((String) values[5]);
-                    createProduct(id, name, value, rating, date);
+                    product = createProduct(id, name, value, rating, date);
                     break;
             }
-        } catch (ParseException | NumberFormatException | DateTimeParseException e){
-            logger.log(Level.WARNING, "Error parsing product "+text, e);
+        } catch (ParseException | NumberFormatException | DateTimeParseException e) {
+            logger.log(Level.WARNING, "Error parsing product " + text, e);
         }
+        return product;
     }
 
 
