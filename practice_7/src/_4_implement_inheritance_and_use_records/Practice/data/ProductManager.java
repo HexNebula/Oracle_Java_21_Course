@@ -18,6 +18,8 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.FormatStyle;
 import java.util.*;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -48,27 +50,32 @@ public class ProductManager {
     // private Product product;
     // private Review[] reviews = new Review[5];
     private Map<Product, List<Review>> products = new HashMap<>();
+    private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+    private final Lock writeLock = lock.writeLock();
+    private final Lock readLock = lock.readLock();
     // [10] the four raw formatting fields below moved into the ResourceFormatter inner class,
     //      and the manager now just points at one of the pre-built formatters.
     // [12] new: config.properties holds the *input* text patterns, kept separate from
     //      resources*.properties (which is output/display text). MessageFormat runs in reverse
     //      here — parse() instead of format().
-    private ResourceBundle config = ResourceBundle.getBundle("_4_implement_inheritance_and_use_records.Practice.data.config");
-    private MessageFormat reviewFormat = new MessageFormat(config.getString("review.data.format"));
-    private MessageFormat productFormat = new MessageFormat(config.getString("product.data.format"));
-    private ResourceFormatter formatter;
+    private final ResourceBundle config = ResourceBundle.getBundle("_4_implement_inheritance_and_use_records.Practice.data.config");
+    private final MessageFormat reviewFormat = new MessageFormat(config.getString("review.data.format"));
+    private final MessageFormat productFormat = new MessageFormat(config.getString("product.data.format"));
+    // private ResourceFormatter formatter;
     // [12] new: java.util.logging replaces the swallowed-error / return-null style used until now.
     private static final Logger logger = Logger.getLogger(ProductManager.class.getName());
-    private static Map<String, ResourceFormatter> formatters =
+    private static final ProductManager pm = new ProductManager();
+
+    private final static Map<String, ResourceFormatter> formatters =
             // keys must match Locale#toLanguageTag output — Locale.UK is "en-GB", not "en-UK"
             Map.of("en-GB", new ResourceFormatter(Locale.UK), "en-US", new ResourceFormatter(Locale.US), "fr-FR", new ResourceFormatter(Locale.FRANCE), "ru-RU", new ResourceFormatter(Locale.of("ru", "RU")), "zh-CH", new ResourceFormatter(Locale.CHINA));
 
     // [13] new: three folders, all configured rather than hardcoded in Java. Note the values in
     //      config.properties are absolute paths under /home/an2s — see PROGRESS.md, they make the
     //      project non-portable.
-    private Path reportsFolder = Path.of(config.getString("reports.folder"));
-    private Path dataFolder = Path.of(config.getString("data.folder"));
-    private Path tempFolder = Path.of(config.getString("temp.folder"));
+    private final Path reportsFolder = Path.of(config.getString("reports.folder"));
+    private final Path dataFolder = Path.of(config.getString("data.folder"));
+    private final Path tempFolder = Path.of(config.getString("temp.folder"));
 
     // [10] new: bundles locale + bundle + date/number formatters into one reusable unit.
     //      Before this, ProductManager owned these fields directly and rebuilt them per instance,
@@ -107,29 +114,49 @@ public class ProductManager {
 
 
     // [10] new primary constructor: pick a formatter by language tag instead of building one.
-    public ProductManager(String languageTag) {
-        changeLocale(languageTag);
+    private ProductManager() {
+        // changeLocale(languageTag);
         loadAllData(); // [13] the manager now boots with whatever is on disk instead of empty
     }
 
     // [7.2] originally THE constructor — it built resourceBundle/dateTimeFormatter/numberFormat inline.
     // [10]  demoted to a thin delegate so old Locale-based callers still compile.
+
+    /*
     public ProductManager(Locale locale) {
         this(locale.toLanguageTag());
     }
-
+     */
 
     // [9.1] both overloads: `product` went from a field assignment to a local + putIfAbsent,
     //       registering the product in the map with an empty review list.
     public Product createProduct(int id, String name, BigDecimal price, Rating rating, LocalDate bestBefore) {
-        Product product = new Food(id, name, price, rating, bestBefore);
-        products.putIfAbsent(product, new ArrayList<>());
+        Product product = null;
+        try {
+            writeLock.lock();
+            product = new Food(id, name, price, rating, bestBefore);
+            products.putIfAbsent(product, new ArrayList<>());
+        } catch (Exception e) {
+            logger.log(Level.WARNING, "Error adding product " + e.getMessage(), e);
+            return null;
+        } finally {
+            writeLock.unlock();
+        }
         return product;
     }
 
     public Product createProduct(int id, String name, BigDecimal price, Rating rating) {
-        Product product = new Drink(id, name, price, rating);
-        products.putIfAbsent(product, new ArrayList<>());
+        Product product = null;
+        try {
+            writeLock.lock();
+            product = new Drink(id, name, price, rating);
+            products.putIfAbsent(product, new ArrayList<>());
+        } catch (Exception e) {
+            logger.log(Level.WARNING, "Error adding product " + e.getMessage(), e);
+            return null;
+        } finally {
+            writeLock.unlock();
+        }
         return product;
     }
 
@@ -151,11 +178,18 @@ public class ProductManager {
         }
         return result;
          */
-        return products.keySet().stream()
-                .filter(p -> p.getId() == productId)
-                .findFirst()
-                // [11] was orElse(null); [12] orElseThrow — the supplier only runs on a miss.
-                .orElseThrow(() -> new ProductManagerException("Product with id: " + productId + " not found"));
+        try {
+            readLock.lock();
+            return products.keySet().stream()
+                    .filter(p -> p.getId() == productId)
+                    .findFirst()
+                    // [11] was orElse(null); [12] orElseThrow — the supplier only runs on a miss.
+                    .orElseThrow(() -> new ProductManagerException("Product with id: " + productId + " not found"));
+        } finally {
+            readLock.unlock();
+        }
+        // Note that there is no catch block, since findProduct method is declared to propagate exception to the invoker.
+
     }
 
     // [7.2] first version: `review = new Review(...)` + `product.applyRating(rating)` — one review, rating
@@ -164,7 +198,7 @@ public class ProductManager {
     //       ratings via Rateable.convertToRating(round(sum/i)).
     // [9.1] rewritten for the map: pull the product's review list, remove the key (its hashCode is
     //       rating-independent but the re-rated Product is a NEW object), average, re-put under the new key.
-    public Product reviewProduct(Product product, Rating rating, String comments) {
+    private Product reviewProduct(Product product, Rating rating, String comments) {
 
         List<Review> reviews = products.get(product);
 
@@ -209,13 +243,22 @@ public class ProductManager {
     public Product reviewProduct(int id, Rating rating, String comments) {
         Product product = null;
         try {
+            writeLock.lock();
             product = findProduct(id);
         } catch (ProductManagerException e) {
             logger.log(Level.INFO, e.getMessage());
             return null;
+        } finally {
+            writeLock.unlock();
         }
         return reviewProduct(product, rating, comments);
     }
+    /*
+    Note: This practice makes an assumption that private methods of the ProductManager
+    would not be used by concurrent invokers. This is not a realistic design, as this cannot
+    really be guaranteed. If you want, you can add read and write locks to private methods
+    as well, but it would be quite a repetitive task.
+     */
 
     // [init] started as `txt.append(product)` + "Not reviewed" — plain toString, no locale.
     // [7.2]  switched to MessageFormat + ResourceBundle keys (product/review/no.reviews/food/drink).
@@ -228,8 +271,13 @@ public class ProductManager {
     // [13]   stops printing to stdout entirely — the report is written to
     //        reports/product{id}report.txt instead. Hence the new `throws IOException`, and hence
     //        Shop going quiet for every product it reports on.
-    public void printProductReport(Product product) throws IOException {
-        Path productFile = reportsFolder.resolve(MessageFormat.format(config.getString("report.file"), product.getId()));
+    private void printProductReport(Product product, String languageTag, String client) throws IOException {
+        Path productFile = reportsFolder.resolve(MessageFormat.format(config.getString("report.file"), product.getId(), client));
+        /*
+        Note: This additional parameter allows product reports to use different names for
+        different concurrent callers and thus prevents these callers from writing the same file at
+        the same time. (we talk about the extra client:String argument)
+         */
         List<Review> reviews = products.get(product);
         // [12] re-sort here as well as in reviewProduct — needed now that parseReview is the
         //      entry point, since nothing guarantees the caller went through reviewProduct.
@@ -252,6 +300,7 @@ public class ProductManager {
                                 StandardOpenOption.TRUNCATE_EXISTING),
                         StandardCharsets.UTF_8
                 ))) {
+            ResourceFormatter formatter = changeLocale(languageTag);
             out.append(formatter.formatProduct(product) + System.lineSeparator());
             if (reviews.isEmpty()) {
                 out.append(formatter.getText("no.reviews") + System.lineSeparator());
@@ -266,13 +315,16 @@ public class ProductManager {
     }
 
     // [9.2] new: id-based overload matching reviewProduct(int, ...).
-    public void printProductReport(int id) {
+    public void printProductReport(int id, String languageTag, String client) {
         try {
-            printProductReport(findProduct(id));
+            readLock.lock();
+            printProductReport(findProduct(id), languageTag, client);
         } catch (ProductManagerException e) {
             logger.log(Level.INFO, e.getMessage());
         } catch (IOException e) {
             logger.log(Level.SEVERE, "Error printing product report " + e.getMessage(), e);
+        } finally {
+            readLock.unlock();
         }
     }
 
@@ -280,7 +332,7 @@ public class ProductManager {
     //      the code hands sorting policy to the caller instead of hardcoding it.
     // [11] gained a Predicate<Product> filter param, and the copy-list-then-sort loop became a
     //      stream pipeline collected with Collectors.joining.
-    public void printProducts(Predicate<Product> filter, Comparator<Product> sorter) {
+    public void printProducts(Predicate<Product> filter, Comparator<Product> sorter, String languageTag) {
         /*
         List<Product> productList = new ArrayList<>(products.keySet());
         productList.sort(sorter);
@@ -290,29 +342,39 @@ public class ProductManager {
             txt.append('\n');
         }
        */
-        StringBuilder txt = new StringBuilder();
-        txt.append(
-                products.keySet().stream()
-                        // filter before sorted: no point ordering elements that get discarded
-                        .filter(filter)
-                        .sorted(sorter)
-                        .map(p -> formatter.formatProduct(p) + '\n')
-                        .collect(Collectors.joining())
-        );
+        try{
+            readLock.lock();
+            ResourceFormatter formatter = changeLocale(languageTag);
+            StringBuilder txt = new StringBuilder();
+            txt.append(
+                    products.keySet().stream()
+                            // filter before sorted: no point ordering elements that get discarded
+                            .filter(filter)
+                            .sorted(sorter)
+                            .map(p -> formatter.formatProduct(p) + '\n')
+                            .collect(Collectors.joining())
+            );
         /* Another way with using forEach
         products.keySet().stream()
                 .sorted(sorter)
                 .forEach(p ->
                         txt.append(formatter.formatProduct(p) + '\n'));
          */
-        System.out.println(txt);
+            System.out.println(txt);
+        } finally {
+            readLock.unlock();
+        }
+
     }
 
     // [10] new: locale is now switchable at runtime. Before this it was fixed at construction.
-    public void changeLocale(String languageTag) {
-        formatter = formatters.getOrDefault(languageTag, formatters.get("en-GB"));
+    public ResourceFormatter changeLocale(String languageTag) {
+        return formatters.getOrDefault(languageTag, formatters.get("en-GB"));
     }
 
+    public static ProductManager getInstance() {
+        return pm;
+    }
 
     // [10] new
     public static Set<String> getSupportedLocals() {
@@ -324,20 +386,28 @@ public class ProductManager {
     //      through the locale's currency formatter — so the Map values come back display-ready.
     //      Note Drink.getDiscount() is happy-hour gated (11:30–14:30) and returns ZERO outside
     //      that window, so drink buckets legitimately read as 0.00 most of the day.
-    public Map<String, String> getDiscounts() {
-        return products.keySet()
-                .stream()
-                .collect(Collectors.groupingBy(
-                                product -> product.getRating().getStars(),
-                                Collectors.collectingAndThen(
-                                        Collectors.summingDouble(
-                                                product -> product.getDiscount().doubleValue()
-                                        ),
-                                        discount -> formatter.numberFormat.format(discount)
-                                )
-                        )
-                );
+    public Map<String, String> getDiscounts(String languageTag) {
+        try {
+            readLock.lock();
+            ResourceFormatter formatter = changeLocale(languageTag);
+            return products.keySet()
+                    .stream()
+                    .collect(Collectors.groupingBy(
+                                    product -> product.getRating().getStars(),
+                                    Collectors.collectingAndThen(
+                                            Collectors.summingDouble(
+                                                    product -> product.getDiscount().doubleValue()
+                                            ),
+                                            discount -> formatter.numberFormat.format(discount)
+                                    )
+                            )
+                    );
+        } finally {
+            readLock.unlock();
+        }
+
     }
+
     // [13] new: reads the whole map back from the newest .tmp file via Java serialization, then
     //      deletes it (DELETE_ON_CLOSE). Note this is a different mechanism from loadAllData —
     //      dump/restore is a binary snapshot of the live object graph, loadAllData rebuilds it
@@ -345,14 +415,14 @@ public class ProductManager {
     //      fixed: Files.list returns a Stream holding an open directory handle; it was never
     //      closed. Wrapped in try-with-resources.
     @SuppressWarnings("unchecked")
-    private void restoreData(){
+    private void restoreData() {
         try (Stream<Path> tempFiles = Files.list(tempFolder)) {
             Path tempFile = tempFiles
                     .filter(path -> path.getFileName().toString().endsWith("tmp"))
                     .findFirst().orElseThrow();
-            try(ObjectInputStream in = new ObjectInputStream(
+            try (ObjectInputStream in = new ObjectInputStream(
                     Files.newInputStream(tempFile, StandardOpenOption.DELETE_ON_CLOSE)
-            )){
+            )) {
                 products = (Map<Product, List<Review>>) in.readObject();
             }
 
@@ -364,23 +434,22 @@ public class ProductManager {
     // [13] new: serializes the whole map to temp/{Instant}.tmp and then clears it, so the manager
     //      can shed memory and pick it up later. Creates its folder first; printProductReport
     //      didn't, which is what the fix above is about.
-    private void dumpData(){
-        try{
-            if(Files.notExists(tempFolder)){
+    private void dumpData() {
+        try {
+            if (Files.notExists(tempFolder)) {
                 Files.createDirectory(tempFolder);
             }
             Path tempFile = tempFolder.resolve(
                     MessageFormat.format(config.getString("temp.file"), Instant.now())
             );
-            try(ObjectOutputStream out = new ObjectOutputStream(
+            try (ObjectOutputStream out = new ObjectOutputStream(
                     Files.newOutputStream(tempFile, StandardOpenOption.CREATE)
-            )){
+            )) {
                 out.writeObject(products);
                 products = new HashMap<>();
             }
-        }
-        catch (IOException e){
-            logger.log(Level.SEVERE, "Error dumping data " + e.getMessage() , e);
+        } catch (IOException e) {
+            logger.log(Level.SEVERE, "Error dumping data " + e.getMessage(), e);
         }
     }
 
@@ -392,7 +461,7 @@ public class ProductManager {
     //      effect of loadProduct -> parseProduct -> createProduct putting them in the field with
     //      an EMPTY list — every review read off disk was silently discarded. Assigns the field now.
     //      fixed: Files.list stream left open.
-    private void loadAllData(){
+    private void loadAllData() {
         try (Stream<Path> files = Files.list(dataFolder)) {
             products = files
                     .filter(file -> file.getFileName().toString().startsWith("product"))
@@ -410,7 +479,7 @@ public class ProductManager {
     //      fixed: Files.lines stream left open (this one holds a file handle, not a dir handle).
     //      fixed: dataFolder.resolve(file) — `file` already comes back absolute from Files.list,
     //      so resolve was a no-op that only looked meaningful.
-    private Product loadProduct(Path file){
+    private Product loadProduct(Path file) {
         Product product = null;
         try (Stream<String> lines = Files.lines(file, StandardCharsets.UTF_8)) {
             product = parseProduct(lines.findFirst().orElseThrow());
